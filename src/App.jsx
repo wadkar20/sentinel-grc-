@@ -1,40 +1,10 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 
 // ============================================================
-// SENTINEL GRC — Basic Edition (Single File React App)
+// SENTINEL GRC — Connected to Backend API
 // ============================================================
 
-const FRAMEWORKS_DATA = [
-  { id: "SOC2", name: "SOC 2 Type II", controls: 64, type: "Global", active: true },
-  { id: "ISO", name: "ISO 27001:2022", controls: 93, type: "Global", active: true },
-  { id: "PCI", name: "PCI DSS v4.0", controls: 243, type: "Global", active: false },
-  { id: "HIPAA", name: "HIPAA Security Rule", controls: 45, type: "Global", active: false },
-  { id: "DPDP", name: "DPDP Act 2023", controls: 38, type: "India", active: true },
-  { id: "RBI", name: "RBI Cyber Security Framework", controls: 52, type: "India", active: false },
-  { id: "CERT", name: "CERT-In Guidelines", controls: 28, type: "India", active: false },
-];
-
-const INITIAL_CONTROLS = [
-  { id: "CM-01", name: "Access Control & MFA", owner: "Security Team", frameworks: ["SOC2", "ISO", "RBI"], evidence: true, dueDate: "2026-07-01", status: "Compliant" },
-  { id: "CM-02", name: "Data Encryption (Rest/Transit)", owner: "Infra Team", frameworks: ["SOC2", "ISO", "DPDP"], evidence: true, dueDate: "2026-07-10", status: "Compliant" },
-  { id: "CM-03", name: "Incident Response Plan", owner: "CISO", frameworks: ["SOC2", "ISO"], evidence: false, dueDate: "2026-06-30", status: "In Review" },
-  { id: "CM-04", name: "Data Backup & Recovery", owner: "Infra Team", frameworks: ["SOC2", "ISO"], evidence: true, dueDate: "2026-07-15", status: "Compliant" },
-  { id: "CM-05", name: "Vendor Risk Assessment", owner: "Procurement", frameworks: ["SOC2", "ISO"], evidence: false, dueDate: "2026-06-25", status: "Non-Compliant" },
-  { id: "CM-06", name: "Security Awareness Training", owner: "HR", frameworks: ["SOC2", "ISO"], evidence: true, dueDate: "2026-08-01", status: "Compliant" },
-  { id: "CM-07", name: "Vulnerability Management", owner: "Security Team", frameworks: ["SOC2", "ISO"], evidence: false, dueDate: "2026-06-28", status: "In Review" },
-  { id: "CM-08", name: "Consent Management (DPDP)", owner: "Legal", frameworks: ["DPDP"], evidence: true, dueDate: "2026-07-05", status: "Compliant" },
-  { id: "CM-09", name: "Breach Notification Process", owner: "CISO", frameworks: ["DPDP"], evidence: false, dueDate: "2026-06-20", status: "Non-Compliant" },
-  { id: "CM-10", name: "Multi-Factor Authentication", owner: "Security Team", frameworks: ["SOC2", "ISO", "RBI"], evidence: true, dueDate: "2026-07-01", status: "Compliant" },
-  { id: "CM-11", name: "Logging & Audit Trails", owner: "Infra Team", frameworks: ["SOC2", "ISO"], evidence: true, dueDate: "2026-07-12", status: "Compliant" },
-  { id: "CM-12", name: "Change Management Policy", owner: "Engineering", frameworks: ["SOC2", "ISO"], evidence: false, dueDate: "2026-06-22", status: "In Review" },
-];
-
-const INITIAL_RISKS = [
-  { id: "RISK-01", title: "Unencrypted backup snapshots", severity: "Critical", likelihood: "Medium", impact: "High", status: "Open" },
-  { id: "RISK-02", title: "No formal vendor risk review", severity: "High", likelihood: "High", impact: "Medium", status: "Open" },
-  { id: "RISK-03", title: "Delayed breach notification SOP", severity: "High", likelihood: "Low", impact: "High", status: "In Review" },
-  { id: "RISK-04", title: "Stale vulnerability scan results", severity: "Medium", likelihood: "Medium", impact: "Medium", status: "Open" },
-];
+const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000";
 
 const SEVERITY_COLORS = {
   Critical: "#ef4444",
@@ -52,7 +22,7 @@ const STATUS_COLORS = {
 const QUICK_PROMPTS = [
   "Run a gap analysis for our active frameworks",
   "Draft an Incident Response policy",
-  "Suggest a remediation plan for CM-09",
+  "Suggest a remediation plan for our top risk",
   "Give me an audit-readiness checklist",
   "Summarize RBI Cyber Security requirements",
 ];
@@ -78,11 +48,165 @@ const NAV_ITEMS = [
   { key: "reports", label: "Reports" },
 ];
 
+// ============================================================
+// API Helper
+// ============================================================
+function useApi(token) {
+  return useCallback(
+    async (path, options = {}) => {
+      const res = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...options.headers,
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Request failed");
+      return data;
+    },
+    [token]
+  );
+}
+
+// ============================================================
+// Root App
+// ============================================================
 export default function App() {
+  const [token, setToken] = useState(localStorage.getItem("sentinel_token") || null);
+  const [user, setUser] = useState(null);
+
+  function handleAuthSuccess(newToken, newUser) {
+    localStorage.setItem("sentinel_token", newToken);
+    setToken(newToken);
+    setUser(newUser);
+  }
+
+  function handleLogout() {
+    localStorage.removeItem("sentinel_token");
+    setToken(null);
+    setUser(null);
+  }
+
+  if (!token) {
+    return <AuthScreen onSuccess={handleAuthSuccess} />;
+  }
+
+  return <Dashboard token={token} user={user} onLogout={handleLogout} />;
+}
+
+// ============================================================
+// Auth Screen (Login / Signup)
+// ============================================================
+function AuthScreen({ onSuccess }) {
+  const [mode, setMode] = useState("login");
+  const [companyName, setCompanyName] = useState("");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const api = useApi(null);
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      const path = mode === "login" ? "/api/auth/login" : "/api/auth/signup";
+      const body =
+        mode === "login"
+          ? { email, password }
+          : { companyName, name, email, password };
+      const data = await api(path, { method: "POST", body: JSON.stringify(body) });
+      onSuccess(data.token, data.user);
+    } catch (err) {
+      setError(err.message || "Something went wrong");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div style={styles.authWrapper}>
+      <div style={styles.authCard}>
+        <div style={styles.logo}>
+          <div style={styles.logoMark}>S</div>
+          <span style={{ ...styles.logoText, color: "#0f172a" }}>SENTINEL GRC</span>
+        </div>
+        <h2 style={{ marginBottom: 4 }}>{mode === "login" ? "Welcome back" : "Create your account"}</h2>
+        <p style={{ color: "#64748b", marginTop: 0, marginBottom: 20, fontSize: 14 }}>
+          {mode === "login" ? "Log in to your compliance dashboard" : "Set up your company workspace"}
+        </p>
+
+        <form onSubmit={handleSubmit}>
+          {mode === "signup" && (
+            <>
+              <label style={styles.label}>Company Name</label>
+              <input
+                style={styles.input}
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                required
+              />
+              <label style={styles.label}>Your Name</label>
+              <input style={styles.input} value={name} onChange={(e) => setName(e.target.value)} />
+            </>
+          )}
+          <label style={styles.label}>Email</label>
+          <input
+            type="email"
+            style={styles.input}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+          <label style={styles.label}>Password</label>
+          <input
+            type="password"
+            style={styles.input}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            minLength={6}
+          />
+
+          {error && <div style={styles.errorBox}>{error}</div>}
+
+          <button type="submit" style={{ ...styles.primaryBtn, width: "100%", marginTop: 8 }} disabled={loading}>
+            {loading ? "Please wait..." : mode === "login" ? "Log In" : "Create Account"}
+          </button>
+        </form>
+
+        <p style={{ textAlign: "center", marginTop: 16, fontSize: 13, color: "#64748b" }}>
+          {mode === "login" ? "Don't have an account?" : "Already have an account?"}{" "}
+          <button
+            style={styles.linkBtn}
+            onClick={() => {
+              setMode(mode === "login" ? "signup" : "login");
+              setError("");
+            }}
+          >
+            {mode === "login" ? "Sign up" : "Log in"}
+          </button>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// Main Dashboard (after login)
+// ============================================================
+function Dashboard({ token, user, onLogout }) {
+  const api = useApi(token);
   const [activeTab, setActiveTab] = useState("dashboard");
-  const [frameworks, setFrameworks] = useState(FRAMEWORKS_DATA);
-  const [controls, setControls] = useState(INITIAL_CONTROLS);
-  const [risks] = useState(INITIAL_RISKS);
+  const [frameworks, setFrameworks] = useState([]);
+  const [controls, setControls] = useState([]);
+  const [risks, setRisks] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [showAddModal, setShowAddModal] = useState(false);
@@ -92,42 +216,81 @@ export default function App() {
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
 
+  useEffect(() => {
+    loadAll();
+  }, []);
+
+  async function loadAll() {
+    setLoading(true);
+    setError("");
+    try {
+      const [fw, ctrl, rk] = await Promise.all([
+        api("/api/frameworks"),
+        api("/api/controls"),
+        api("/api/risks"),
+      ]);
+      setFrameworks(fw);
+      setControls(ctrl);
+      setRisks(rk);
+    } catch (err) {
+      setError(err.message || "Failed to load data");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   const compliantCount = controls.filter((c) => c.status === "Compliant").length;
   const inReviewCount = controls.filter((c) => c.status === "In Review").length;
   const nonCompliantCount = controls.filter((c) => c.status === "Non-Compliant").length;
-  const complianceScore = Math.round((compliantCount / controls.length) * 100);
+  const complianceScore = controls.length ? Math.round((compliantCount / controls.length) * 100) : 0;
   const activeFrameworksCount = frameworks.filter((f) => f.active).length;
   const openRisksCount = risks.filter((r) => r.status === "Open").length;
 
-  function toggleFramework(id) {
-    setFrameworks((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, active: !f.active } : f))
-    );
+  async function toggleFramework(id) {
+    try {
+      const updated = await api(`/api/frameworks/${id}/toggle`, { method: "PATCH" });
+      setFrameworks((prev) => prev.map((f) => (f.id === id ? updated : f)));
+    } catch (err) {
+      alert(err.message);
+    }
   }
 
-  function updateControlStatus(id, status) {
-    setControls((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, status } : c))
-    );
+  async function updateControlStatus(id, status) {
+    try {
+      const updated = await api(`/api/controls/${id}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setControls((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    } catch (err) {
+      alert(err.message);
+    }
   }
 
-  function addControl(newControl) {
-    setControls((prev) => [...prev, newControl]);
-    setShowAddModal(false);
+  async function toggleEvidence(id) {
+    try {
+      const updated = await api(`/api/controls/${id}/evidence`, { method: "PATCH" });
+      setControls((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    } catch (err) {
+      alert(err.message);
+    }
   }
 
-  function toggleEvidence(id) {
-    setControls((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, evidence: !c.evidence } : c))
-    );
+  async function addControl(payload) {
+    try {
+      const created = await api("/api/controls", { method: "POST", body: JSON.stringify(payload) });
+      setControls((prev) => [...prev, created]);
+      setShowAddModal(false);
+    } catch (err) {
+      alert(err.message);
+    }
   }
 
   async function sendAI(promptText) {
     const text = promptText ?? chatInput;
     if (!text.trim()) return;
 
-    const userMessage = { role: "user", text };
-    setChatMessages((prev) => [...prev, userMessage]);
+    setChatMessages((prev) => [...prev, { role: "user", text }]);
     setChatInput("");
     setChatLoading(true);
 
@@ -136,44 +299,19 @@ export default function App() {
       .map((f) => f.name)
       .join(", ")}. Compliance score: ${complianceScore}%. Non-compliant controls: ${controls
       .filter((c) => c.status === "Non-Compliant")
-      .map((c) => c.id)
+      .map((c) => c.code)
       .join(", ") || "none"}. Open risks: ${openRisksCount}.`;
 
     try {
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
+      const data = await api("/api/ai/message", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": process.env.REACT_APP_ANTHROPIC_KEY,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model: "claude-sonnet-4-20250514",
-          max_tokens: 800,
-          system:
-            "You are a GRC (Governance, Risk & Compliance) expert specialised in SOC 2, ISO 27001, PCI DSS, HIPAA, DPDP Act 2023, RBI Cyber Security Framework, and CERT-In Guidelines. Give concise, actionable advice in 3-5 sentences unless asked for a longer document.",
-          messages: [
-            {
-              role: "user",
-              content: `Context: ${contextSummary}\n\nQuestion: ${text}`,
-            },
-          ],
-        }),
+        body: JSON.stringify({ message: text, contextSummary }),
       });
-
-      const data = await response.json();
-      const replyText =
-        data?.content?.find((block) => block.type === "text")?.text ||
-        "Sorry, I couldn't generate a response right now.";
-
-      setChatMessages((prev) => [...prev, { role: "assistant", text: replyText }]);
+      setChatMessages((prev) => [...prev, { role: "assistant", text: data.reply }]);
     } catch (err) {
       setChatMessages((prev) => [
         ...prev,
-        {
-          role: "assistant",
-          text: "⚠️ Network error reaching the AI service. Please check your API key and try again.",
-        },
+        { role: "assistant", text: "⚠️ " + (err.message || "Something went wrong reaching the AI service.") },
       ]);
     } finally {
       setChatLoading(false);
@@ -183,19 +321,34 @@ export default function App() {
   const filteredControls = controls.filter((c) => {
     const matchesSearch =
       c.name.toLowerCase().includes(search.toLowerCase()) ||
-      c.owner.toLowerCase().includes(search.toLowerCase());
+      (c.owner || "").toLowerCase().includes(search.toLowerCase());
     const matchesStatus = statusFilter === "All" || c.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
+  if (loading) {
+    return <div style={styles.centerScreen}>Loading your workspace...</div>;
+  }
+
+  if (error) {
+    return (
+      <div style={styles.centerScreen}>
+        <div>
+          <p style={{ color: "#ef4444" }}>{error}</p>
+          <button style={styles.primaryBtn} onClick={loadAll}>Retry</button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={styles.app}>
-      <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />
+      <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} user={user} onLogout={onLogout} />
       <main style={styles.main}>
         <Topbar complianceScore={complianceScore} />
         <div style={styles.content}>
           {activeTab === "dashboard" && (
-            <Dashboard
+            <DashboardTab
               complianceScore={complianceScore}
               compliantCount={compliantCount}
               inReviewCount={inReviewCount}
@@ -225,7 +378,7 @@ export default function App() {
             <RiskRegister risks={risks} setActiveTab={setActiveTab} sendAI={sendAI} />
           )}
           {activeTab === "evidence" && (
-            <EvidenceTracker controls={controls} toggleEvidence={toggleEvidence} />
+            <EvidenceTracker controls={controls} toggleEvidence={toggleEvidence} api={api} setControls={setControls} />
           )}
           {activeTab === "ai" && (
             <AICoPilot
@@ -254,7 +407,7 @@ export default function App() {
 // ============================================================
 // Sidebar
 // ============================================================
-function Sidebar({ activeTab, setActiveTab }) {
+function Sidebar({ activeTab, setActiveTab, user, onLogout }) {
   return (
     <aside style={styles.sidebar}>
       <div style={styles.logo}>
@@ -277,10 +430,15 @@ function Sidebar({ activeTab, setActiveTab }) {
       </nav>
       <div style={styles.sidebarFooter}>
         <div style={styles.userBadge}>👤</div>
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>Compliance Admin</div>
-          <div style={{ fontSize: 11, color: "#94a3b8" }}>admin@company.in</div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {user?.name || "Admin"}
+          </div>
+          <div style={{ fontSize: 11, color: "#94a3b8", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {user?.email}
+          </div>
         </div>
+        <button onClick={onLogout} style={styles.logoutBtn} title="Log out">⏻</button>
       </div>
     </aside>
   );
@@ -310,9 +468,9 @@ function scoreColor(score) {
 }
 
 // ============================================================
-// Dashboard
+// Dashboard Tab
 // ============================================================
-function Dashboard({
+function DashboardTab({
   complianceScore,
   compliantCount,
   inReviewCount,
@@ -323,9 +481,7 @@ function Dashboard({
   risks,
   setActiveTab,
 }) {
-  const needsAttention = controls
-    .filter((c) => c.status !== "Compliant")
-    .slice(0, 5);
+  const needsAttention = controls.filter((c) => c.status !== "Compliant").slice(0, 5);
   const topRisks = risks.slice(0, 4);
 
   return (
@@ -342,17 +498,11 @@ function Dashboard({
       <div style={styles.card}>
         <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
           <span style={{ fontWeight: 600 }}>Overall Compliance</span>
-          <span style={{ fontWeight: 700, color: scoreColor(complianceScore) }}>
-            {complianceScore}%
-          </span>
+          <span style={{ fontWeight: 700, color: scoreColor(complianceScore) }}>{complianceScore}%</span>
         </div>
         <div style={styles.progressTrack}>
           <div
-            style={{
-              ...styles.progressFill,
-              width: `${complianceScore}%`,
-              background: scoreColor(complianceScore),
-            }}
+            style={{ ...styles.progressFill, width: `${complianceScore}%`, background: scoreColor(complianceScore) }}
           />
         </div>
       </div>
@@ -360,36 +510,34 @@ function Dashboard({
       <div style={styles.twoCol}>
         <div style={styles.card}>
           <h3 style={styles.cardTitle}>Controls Needing Attention</h3>
+          {needsAttention.length === 0 && <p style={{ color: "#64748b", fontSize: 13 }}>All controls compliant 🎉</p>}
           {needsAttention.map((c) => (
             <div key={c.id} style={styles.listRow}>
               <div>
-                <div style={{ fontWeight: 600 }}>{c.id} — {c.name}</div>
+                <div style={{ fontWeight: 600 }}>{c.code} — {c.name}</div>
                 <div style={{ fontSize: 12, color: "#64748b" }}>
-                  Owner: {c.owner} · Due {c.dueDate}
+                  Owner: {c.owner} · Due {c.due_date ? String(c.due_date).slice(0, 10) : "TBD"}
                 </div>
               </div>
               <StatusBadge status={c.status} />
             </div>
           ))}
-          <button style={styles.linkBtn} onClick={() => setActiveTab("controls")}>
-            View all controls →
-          </button>
+          <button style={styles.linkBtn} onClick={() => setActiveTab("controls")}>View all controls →</button>
         </div>
 
         <div style={styles.card}>
           <h3 style={styles.cardTitle}>Top Risks</h3>
+          {topRisks.length === 0 && <p style={{ color: "#64748b", fontSize: 13 }}>No risks logged yet.</p>}
           {topRisks.map((r) => (
             <div key={r.id} style={styles.listRow}>
               <div>
                 <div style={{ fontWeight: 600 }}>{r.title}</div>
-                <div style={{ fontSize: 12, color: "#64748b" }}>{r.id}</div>
+                <div style={{ fontSize: 12, color: "#64748b" }}>{r.code}</div>
               </div>
               <SeverityBadge severity={r.severity} />
             </div>
           ))}
-          <button style={styles.linkBtn} onClick={() => setActiveTab("risks")}>
-            View risk register →
-          </button>
+          <button style={styles.linkBtn} onClick={() => setActiveTab("risks")}>View risk register →</button>
         </div>
       </div>
     </div>
@@ -407,13 +555,7 @@ function StatCard({ label, value, color }) {
 
 function StatusBadge({ status }) {
   return (
-    <span
-      style={{
-        ...styles.badge,
-        background: `${STATUS_COLORS[status]}1A`,
-        color: STATUS_COLORS[status],
-      }}
-    >
+    <span style={{ ...styles.badge, background: `${STATUS_COLORS[status]}1A`, color: STATUS_COLORS[status] }}>
       {status}
     </span>
   );
@@ -421,13 +563,7 @@ function StatusBadge({ status }) {
 
 function SeverityBadge({ severity }) {
   return (
-    <span
-      style={{
-        ...styles.badge,
-        background: `${SEVERITY_COLORS[severity]}1A`,
-        color: SEVERITY_COLORS[severity],
-      }}
-    >
+    <span style={{ ...styles.badge, background: `${SEVERITY_COLORS[severity]}1A`, color: SEVERITY_COLORS[severity] }}>
       {severity}
     </span>
   );
@@ -442,7 +578,7 @@ function Frameworks({ frameworks, toggleFramework, controls }) {
       <h1 style={styles.pageTitle}>Compliance Frameworks</h1>
       <div style={styles.frameworkGrid}>
         {frameworks.map((f) => {
-          const relevant = controls.filter((c) => c.frameworks.includes(f.id));
+          const relevant = controls.filter((c) => (c.frameworks || []).includes(f.key));
           const compliant = relevant.filter((c) => c.status === "Compliant").length;
           const pct = relevant.length ? Math.round((compliant / relevant.length) * 100) : 0;
           return (
@@ -453,35 +589,23 @@ function Frameworks({ frameworks, toggleFramework, controls }) {
                   <span
                     style={{
                       ...styles.tag,
-                      background: f.type === "India" ? "#fef3c7" : "#dbeafe",
-                      color: f.type === "India" ? "#92400e" : "#1e40af",
+                      background: f.region === "India" ? "#fef3c7" : "#dbeafe",
+                      color: f.region === "India" ? "#92400e" : "#1e40af",
                     }}
                   >
-                    {f.type === "India" ? "India-specific" : "Global"}
+                    {f.region === "India" ? "India-specific" : "Global"}
                   </span>
                 </div>
                 <label style={styles.switch}>
-                  <input
-                    type="checkbox"
-                    checked={f.active}
-                    onChange={() => toggleFramework(f.id)}
-                  />
+                  <input type="checkbox" checked={f.active} onChange={() => toggleFramework(f.id)} />
                   <span style={styles.slider}></span>
                 </label>
               </div>
-              <div style={{ fontSize: 13, color: "#64748b", margin: "8px 0" }}>
-                {f.controls} controls
-              </div>
+              <div style={{ fontSize: 13, color: "#64748b", margin: "8px 0" }}>{f.controls} controls</div>
               {f.active && (
                 <>
                   <div style={styles.progressTrack}>
-                    <div
-                      style={{
-                        ...styles.progressFill,
-                        width: `${pct}%`,
-                        background: scoreColor(pct),
-                      }}
-                    />
+                    <div style={{ ...styles.progressFill, width: `${pct}%`, background: scoreColor(pct) }} />
                   </div>
                   <div style={{ fontSize: 12, color: "#64748b", marginTop: 4 }}>{pct}% compliant</div>
                 </>
@@ -497,22 +621,12 @@ function Frameworks({ frameworks, toggleFramework, controls }) {
 // ============================================================
 // Controls
 // ============================================================
-function Controls({
-  controls,
-  search,
-  setSearch,
-  statusFilter,
-  setStatusFilter,
-  updateControlStatus,
-  setShowAddModal,
-}) {
+function Controls({ controls, search, setSearch, statusFilter, setStatusFilter, updateControlStatus, setShowAddModal }) {
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <h1 style={styles.pageTitle}>Control Register</h1>
-        <button style={styles.primaryBtn} onClick={() => setShowAddModal(true)}>
-          + Add Control
-        </button>
+        <button style={styles.primaryBtn} onClick={() => setShowAddModal(true)}>+ Add Control</button>
       </div>
 
       <div style={{ display: "flex", gap: 12, marginBottom: 16 }}>
@@ -522,11 +636,7 @@ function Controls({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
-        <select
-          style={styles.select}
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-        >
+        <select style={styles.select} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
           <option>All</option>
           <option>Compliant</option>
           <option>In Review</option>
@@ -538,7 +648,7 @@ function Controls({
         <table style={styles.table}>
           <thead>
             <tr>
-              <th>ID</th>
+              <th>Code</th>
               <th>Name</th>
               <th>Owner</th>
               <th>Frameworks</th>
@@ -550,16 +660,16 @@ function Controls({
           <tbody>
             {controls.map((c) => (
               <tr key={c.id}>
-                <td>{c.id}</td>
+                <td>{c.code}</td>
                 <td>{c.name}</td>
                 <td>{c.owner}</td>
                 <td>
-                  {c.frameworks.map((fw) => (
+                  {(c.frameworks || []).map((fw) => (
                     <span key={fw} style={styles.tag}>{fw}</span>
                   ))}
                 </td>
                 <td>{c.evidence ? "✅" : "❌"}</td>
-                <td>{c.dueDate}</td>
+                <td>{c.due_date ? String(c.due_date).slice(0, 10) : "TBD"}</td>
                 <td>
                   <select
                     style={styles.statusSelect}
@@ -586,23 +696,13 @@ function AddControlModal({ frameworks, onAdd, onClose }) {
   const [dueDate, setDueDate] = useState("");
   const [selectedFrameworks, setSelectedFrameworks] = useState([]);
 
-  function toggleFw(id) {
-    setSelectedFrameworks((prev) =>
-      prev.includes(id) ? prev.filter((f) => f !== id) : [...prev, id]
-    );
+  function toggleFw(key) {
+    setSelectedFrameworks((prev) => (prev.includes(key) ? prev.filter((f) => f !== key) : [...prev, key]));
   }
 
   function handleSubmit() {
     if (!name || !owner) return;
-    onAdd({
-      id: `CM-${Math.floor(Math.random() * 900 + 100)}`,
-      name,
-      owner,
-      frameworks: selectedFrameworks,
-      evidence: false,
-      dueDate: dueDate || "TBD",
-      status: "In Review",
-    });
+    onAdd({ name, owner, frameworks: selectedFrameworks, dueDate: dueDate || null });
   }
 
   return (
@@ -614,25 +714,20 @@ function AddControlModal({ frameworks, onAdd, onClose }) {
         <label style={styles.label}>Owner</label>
         <input style={styles.input} value={owner} onChange={(e) => setOwner(e.target.value)} />
         <label style={styles.label}>Due Date</label>
-        <input
-          type="date"
-          style={styles.input}
-          value={dueDate}
-          onChange={(e) => setDueDate(e.target.value)}
-        />
+        <input type="date" style={styles.input} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
         <label style={styles.label}>Frameworks</label>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
           {frameworks.map((f) => (
             <button
-              key={f.id}
-              onClick={() => toggleFw(f.id)}
+              key={f.key}
+              onClick={() => toggleFw(f.key)}
               style={{
                 ...styles.tag,
                 cursor: "pointer",
-                border: selectedFrameworks.includes(f.id) ? "2px solid #3b82f6" : "1px solid #e2e8f0",
+                border: selectedFrameworks.includes(f.key) ? "2px solid #3b82f6" : "1px solid #e2e8f0",
               }}
             >
-              {f.id}
+              {f.key}
             </button>
           ))}
         </div>
@@ -661,7 +756,7 @@ function RiskRegister({ risks, setActiveTab, sendAI }) {
         {risks.map((r) => (
           <div key={r.id} style={styles.card}>
             <div style={{ display: "flex", justifyContent: "space-between" }}>
-              <span style={{ fontWeight: 700 }}>{r.id}</span>
+              <span style={{ fontWeight: 700 }}>{r.code}</span>
               <SeverityBadge severity={r.severity} />
             </div>
             <h3 style={{ margin: "8px 0" }}>{r.title}</h3>
@@ -678,9 +773,7 @@ function RiskRegister({ risks, setActiveTab, sendAI }) {
               >
                 {r.status}
               </span>
-              <button style={styles.smallBtn} onClick={() => getRemediation(r)}>
-                Get AI Remediation Plan
-              </button>
+              <button style={styles.smallBtn} onClick={() => getRemediation(r)}>Get AI Remediation Plan</button>
             </div>
           </div>
         ))}
@@ -692,10 +785,21 @@ function RiskRegister({ risks, setActiveTab, sendAI }) {
 // ============================================================
 // Evidence Tracker
 // ============================================================
-function EvidenceTracker({ controls, toggleEvidence }) {
-  const [notes, setNotes] = useState({});
+function EvidenceTracker({ controls, toggleEvidence, api, setControls }) {
   const collected = controls.filter((c) => c.evidence).length;
   const missing = controls.length - collected;
+
+  async function saveNotes(id, notes) {
+    try {
+      const updated = await api(`/api/controls/${id}/notes`, {
+        method: "PATCH",
+        body: JSON.stringify({ notes }),
+      });
+      setControls((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    } catch (err) {
+      console.error(err);
+    }
+  }
 
   return (
     <div>
@@ -707,16 +811,12 @@ function EvidenceTracker({ controls, toggleEvidence }) {
       <div style={styles.card}>
         <table style={styles.table}>
           <thead>
-            <tr>
-              <th>Control</th>
-              <th>Status</th>
-              <th>Notes</th>
-            </tr>
+            <tr><th>Control</th><th>Status</th><th>Notes</th></tr>
           </thead>
           <tbody>
             {controls.map((c) => (
               <tr key={c.id}>
-                <td>{c.id} — {c.name}</td>
+                <td>{c.code} — {c.name}</td>
                 <td>
                   <button
                     style={{
@@ -733,8 +833,8 @@ function EvidenceTracker({ controls, toggleEvidence }) {
                   <input
                     style={styles.input}
                     placeholder="Add evidence notes..."
-                    value={notes[c.id] || ""}
-                    onChange={(e) => setNotes({ ...notes, [c.id]: e.target.value })}
+                    defaultValue={c.evidence_notes || ""}
+                    onBlur={(e) => saveNotes(c.id, e.target.value)}
                   />
                 </td>
               </tr>
@@ -755,19 +855,14 @@ function AICoPilot({ messages, input, setInput, onSend, onQuickPrompt, loading }
       <h1 style={styles.pageTitle}>AI Co-Pilot</h1>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
         {QUICK_PROMPTS.map((p) => (
-          <button key={p} style={styles.quickPromptBtn} onClick={() => onQuickPrompt(p)}>
-            {p}
-          </button>
+          <button key={p} style={styles.quickPromptBtn} onClick={() => onQuickPrompt(p)}>{p}</button>
         ))}
       </div>
       <div style={styles.chatWindow}>
         {messages.map((m, i) => (
           <div
             key={i}
-            style={{
-              ...styles.chatBubble,
-              ...(m.role === "user" ? styles.chatBubbleUser : styles.chatBubbleAssistant),
-            }}
+            style={{ ...styles.chatBubble, ...(m.role === "user" ? styles.chatBubbleUser : styles.chatBubbleAssistant) }}
           >
             {m.text}
           </div>
@@ -782,9 +877,7 @@ function AICoPilot({ messages, input, setInput, onSend, onQuickPrompt, loading }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && onSend()}
         />
-        <button style={styles.primaryBtn} onClick={onSend}>
-          Send
-        </button>
+        <button style={styles.primaryBtn} onClick={onSend}>Send</button>
       </div>
     </div>
   );
@@ -794,23 +887,20 @@ function AICoPilot({ messages, input, setInput, onSend, onQuickPrompt, loading }
 // Reports
 // ============================================================
 function Reports({ frameworks }) {
-  const activeIds = frameworks.filter((f) => f.active).map((f) => f.id);
-
+  const activeKeys = frameworks.filter((f) => f.active).map((f) => f.key);
   return (
     <div>
       <h1 style={styles.pageTitle}>Reports</h1>
       <div style={styles.cardGrid}>
         {REPORTS.map((r) => {
-          const gatedOff = r.gated && !activeIds.includes(r.gated);
+          const gatedOff = r.gated && !activeKeys.includes(r.gated);
           return (
             <div key={r.name} style={{ ...styles.card, opacity: gatedOff ? 0.5 : 1 }}>
               <h3 style={{ margin: "0 0 8px" }}>{r.name}</h3>
               <p style={{ fontSize: 13, color: "#64748b" }}>
                 {gatedOff ? `Activate ${r.gated} framework to unlock` : "Ready to generate"}
               </p>
-              <button style={styles.smallBtn} disabled={gatedOff}>
-                {gatedOff ? "Locked" : "Download Report"}
-              </button>
+              <button style={styles.smallBtn} disabled={gatedOff}>{gatedOff ? "Locked" : "Download Report"}</button>
             </div>
           );
         })}
@@ -823,72 +913,24 @@ function Reports({ frameworks }) {
 // Inline Styles
 // ============================================================
 const styles = {
-  app: {
-    display: "flex",
-    minHeight: "100vh",
-    fontFamily: "'DM Sans', sans-serif",
-    background: "#f8fafc",
-    color: "#1e293b",
-  },
-  sidebar: {
-    width: 240,
-    background: "#0f172a",
-    color: "#fff",
-    display: "flex",
-    flexDirection: "column",
-    padding: "20px 16px",
-  },
+  app: { display: "flex", minHeight: "100vh", fontFamily: "'DM Sans', sans-serif", background: "#f8fafc", color: "#1e293b" },
+  centerScreen: { display: "flex", alignItems: "center", justifyContent: "center", height: "100vh", fontFamily: "sans-serif", textAlign: "center" },
+  authWrapper: { display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh", background: "#0f172a", fontFamily: "'DM Sans', sans-serif" },
+  authCard: { background: "#fff", borderRadius: 16, padding: 36, width: 380, boxShadow: "0 10px 40px rgba(0,0,0,0.2)" },
+  errorBox: { background: "#fee2e2", color: "#b91c1c", padding: "8px 12px", borderRadius: 8, fontSize: 13, marginBottom: 12 },
+  sidebar: { width: 240, background: "#0f172a", color: "#fff", display: "flex", flexDirection: "column", padding: "20px 16px" },
   logo: { display: "flex", alignItems: "center", gap: 10, marginBottom: 32 },
-  logoMark: {
-    width: 32,
-    height: 32,
-    background: "#3b82f6",
-    borderRadius: 8,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    fontWeight: 700,
-  },
+  logoMark: { width: 32, height: 32, background: "#3b82f6", borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, color: "#fff" },
   logoText: { fontWeight: 700, fontSize: 16, letterSpacing: 0.5 },
   nav: { display: "flex", flexDirection: "column", gap: 4, flex: 1 },
-  navItem: {
-    textAlign: "left",
-    padding: "10px 14px",
-    borderRadius: 8,
-    background: "transparent",
-    border: "none",
-    color: "#cbd5e1",
-    cursor: "pointer",
-    fontSize: 14,
-  },
+  navItem: { textAlign: "left", padding: "10px 14px", borderRadius: 8, background: "transparent", border: "none", color: "#cbd5e1", cursor: "pointer", fontSize: 14 },
   navItemActive: { background: "#1e293b", color: "#fff", fontWeight: 600 },
   sidebarFooter: { display: "flex", gap: 10, alignItems: "center", paddingTop: 16, borderTop: "1px solid #1e293b" },
-  userBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: "50%",
-    background: "#334155",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  userBadge: { width: 32, height: 32, borderRadius: "50%", background: "#334155", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 },
+  logoutBtn: { background: "transparent", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: 16 },
   main: { flex: 1, display: "flex", flexDirection: "column" },
-  topbar: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    padding: "14px 28px",
-    background: "#fff",
-    borderBottom: "1px solid #e2e8f0",
-  },
-  searchBar: {
-    flex: 1,
-    maxWidth: 400,
-    padding: "10px 14px",
-    borderRadius: 8,
-    border: "1px solid #e2e8f0",
-    fontSize: 14,
-  },
+  topbar: { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 28px", background: "#fff", borderBottom: "1px solid #e2e8f0" },
+  searchBar: { flex: 1, maxWidth: 400, padding: "10px 14px", borderRadius: 8, border: "1px solid #e2e8f0", fontSize: 14 },
   scoreBadge: { display: "flex", flexDirection: "column", alignItems: "flex-end" },
   content: { padding: 28, flex: 1, overflowY: "auto" },
   pageTitle: { fontSize: 24, fontWeight: 700, marginBottom: 20 },
